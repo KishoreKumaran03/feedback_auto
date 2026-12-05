@@ -1,5 +1,6 @@
 import logging
 import os
+import time
 from pathlib import Path
 
 if os.name == "nt":
@@ -10,6 +11,7 @@ else:
 from automation import FeedbackUnavailableError, run_feedback
 from database import (
     claim_next_due_schedule,
+    count_due_schedules,
     finish_feedback_schedule,
     initialize_database,
     load_saved_credentials_by_id,
@@ -42,9 +44,25 @@ def _acquire_worker_lock():
     return lock_file
 
 
-def run_due_schedules_once() -> int:
+def _worker_deadline() -> float | None:
+    """Monotonic time after which no new job is claimed (None = no limit)."""
+    max_seconds = os.environ.get("FEEDBACK_WORKER_MAX_SECONDS", "").strip()
+    if not max_seconds:
+        return None
+    return time.monotonic() + float(max_seconds)
+
+
+def run_due_schedules_once(deadline: float | None = None) -> int:
+    """Process every due job, oldest first, until none are due or the deadline passes.
+
+    Each claim re-reads the clock, so jobs that become due while this runs (for
+    example the next day's batch) are picked up after any older backlog.
+    """
     processed = 0
-    while schedule := claim_next_due_schedule():
+    while deadline is None or time.monotonic() < deadline:
+        schedule = claim_next_due_schedule()
+        if schedule is None:
+            break
         schedule_id, credential_id, feedback_type, scheduled_at = schedule
         try:
             roll_number, password = load_saved_credentials_by_id(credential_id)
@@ -107,11 +125,27 @@ def main() -> None:
         return
     try:
         initialize_database()
-        logging.info("Checking for feedback schedules due at 12:37 AM IST.")
-        processed = run_due_schedules_once()
-        logging.info("12:37 AM check finished; processed %s due job(s).", processed)
+        logging.info("Processing due feedback schedules (%s due now).", count_due_schedules())
+        processed = run_due_schedules_once(_worker_deadline())
+        remaining = count_due_schedules()
+        logging.info(
+            "Worker run finished; processed %s job(s), %s due job(s) remaining.",
+            processed,
+            remaining,
+        )
+        _report_remaining(remaining)
     finally:
         lock_file.close()
+
+
+def _report_remaining(remaining: int) -> None:
+    """Tell GitHub Actions whether another run is needed to finish the queue."""
+    output_path = os.environ.get("GITHUB_OUTPUT")
+    if not output_path:
+        return
+    with open(output_path, "a", encoding="utf-8") as output:
+        output.write(f"remaining={remaining}\n")
+        output.write(f"continue={'true' if remaining else 'false'}\n")
 
 
 if __name__ == "__main__":

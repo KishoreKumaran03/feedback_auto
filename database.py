@@ -454,6 +454,20 @@ def create_feedback_schedule(
         )
 
 
+def count_due_schedules(
+    now: datetime | None = None, database_path: str | Path | None = None
+) -> int:
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None or current_time.utcoffset() is None:
+        raise ValueError("now must include a timezone.")
+    with closing(_connect(database_path)) as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) FROM feedback_schedules WHERE status = 'pending' AND scheduled_at <= ?",
+            (current_time.astimezone(timezone.utc).isoformat(),),
+        ).fetchone()
+    return int(row[0])
+
+
 def claim_next_due_schedule(
     now: datetime | None = None, database_path: str | Path | None = None
 ) -> tuple[int, int, int, str] | None:

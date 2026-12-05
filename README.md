@@ -70,8 +70,23 @@ they would not see each other's schedules.
 GitHub can start scheduled workflows later than their cron minute; the worker
 processes every job due by the time it starts.
 
+#### Large backlogs (hundreds of jobs)
+
+Once a run starts, the worker keeps going until no due jobs remain, always
+taking the oldest scheduled job first. If a day's jobs are not finished before
+the next day's 12:37 AM batch becomes due, the leftover older jobs are completed
+first and the new day's jobs follow, with no gap in between.
+
+GitHub stops any single job after 6 hours, so each run stops taking new jobs
+after 5 h 20 min (`FEEDBACK_WORKER_MAX_SECONDS`), lets the current job finish,
+and then starts a fresh run of the same workflow when due jobs remain. The
+cycle stops by itself once the queue is empty. Only one run is active at a time;
+a scheduled or chained run that starts meanwhile waits for the current one.
+Jobs run one at a time, so 400 jobs at about 2 minutes each take roughly
+13–14 hours spread over three chained runs.
+
 The `.github/workflows/keep-streamlit-awake.yml` workflow requests the deployed
-Streamlit URL every hour to reduce Community Cloud inactivity hibernation. It
+Streamlit URL every 10 minutes to reduce Community Cloud inactivity hibernation. It
 also supports manual dispatch. This is a best-effort keep-alive; hosting
 platform policies can still suspend or restart the app.
 

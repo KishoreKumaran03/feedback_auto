@@ -9,7 +9,11 @@ on:
 
 permissions:
   contents: read
+  # Needed so a run can start the next run while due jobs remain.
+  actions: write
 
+# Only one worker at a time. A run started while another is active waits in
+# the queue instead of cancelling it, so the backlog is never processed twice.
 concurrency:
   group: feedback-worker
   cancel-in-progress: false
@@ -17,8 +21,12 @@ concurrency:
 jobs:
   run-feedback:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # GitHub stops any job after 6 hours. The worker stops claiming new jobs
+    # after FEEDBACK_WORKER_MAX_SECONDS, leaving time for the job in progress to
+    # finish; the remaining queue is handed to a fresh run (last step).
+    timeout-minutes: 350
     env:
+      FEEDBACK_WORKER_MAX_SECONDS: "19200"
       FEEDBACK_DATABASE_MODE: postgres
       FEEDBACK_DATABASE_URL: ${{ secrets.FEEDBACK_DATABASE_URL }}
       FEEDBACK_SMTP_HOST: ${{ secrets.FEEDBACK_SMTP_HOST }}
@@ -39,4 +47,16 @@ jobs:
         run: python -m pip install -r requirements.txt
 
       - name: Process due feedback schedules
+        id: worker
         run: python worker.py
+
+      # Keep cycling until the queue is empty, even past midnight: a new run is
+      # started for whatever is still due, oldest jobs first.
+      - name: Start another run for remaining jobs
+        if: steps.worker.outputs.continue == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REMAINING: ${{ steps.worker.outputs.remaining }}
+        run: |
+          echo "$REMAINING due job(s) remain; starting another worker run."
+          gh workflow run run-feedback.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"

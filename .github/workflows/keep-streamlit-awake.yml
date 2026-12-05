@@ -2,8 +2,8 @@ name: Keep Streamlit app awake
 
 on:
   schedule:
-    # Keep the Community Cloud app active with an hourly request.
-    - cron: "0 * * * *"
+    # Keep the Community Cloud app active with a request every 10 minutes.
+    - cron: "*/10 * * * *"
   workflow_dispatch:
 
 permissions:

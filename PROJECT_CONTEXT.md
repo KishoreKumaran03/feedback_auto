@@ -57,10 +57,16 @@ can change.
   and account-scoped notifications. A DB-API adapter selects SQLite locally or
   Postgres when the URL is configured. The schedule status can be `pending`,
   `running`, `completed`, or `failed`; `result` describes the outcome.
-- `worker.py`: one-shot scheduled worker. It gets due jobs in a loop, atomically
-  claims them, loads that account's saved credentials, runs automation,
-  records the outcome, and creates in-app/email notifications. A cross-platform
-  file lock prevents two worker copies from processing jobs at once.
+- `worker.py`: queue-draining worker. It claims due jobs one at a time, oldest
+  `scheduled_at` first, re-reading the clock on every claim, so backlog from
+  earlier days finishes before newer days and jobs that become due mid-run are
+  picked up. For each job it loads the account's saved credentials, runs
+  automation, records the outcome, and creates in-app/email notifications. It
+  exits only when nothing is due, or when the optional
+  `FEEDBACK_WORKER_MAX_SECONDS` budget is used up (checked before each claim, so
+  an in-progress job always finishes). It then writes `remaining`/`continue` to
+  `GITHUB_OUTPUT` when running in Actions. A cross-platform file lock prevents
+  two worker copies on one machine from processing jobs at once.
 - `notification_delivery.py`: writes the in-app notification first, then tries
   to email the account's saved address. Email delivery failure does not undo the
   in-app notice or the feedback outcome.
@@ -73,8 +79,16 @@ can change.
   ignored by Git.
 - `.github/workflows/run-feedback.yml`: GitHub Actions worker at 12:37 AM IST
   (cron `7 19 * * *`, 19:07 UTC the previous day) plus manual dispatch. Keep
-  the cron and `SCHEDULE_TIME` in sync, otherwise jobs wait for a later run. It expects repository secrets for the
-  database URL and optional SMTP settings.
+  the cron and `SCHEDULE_TIME` in sync, otherwise jobs wait for a later run. It
+  expects repository secrets for the database URL and optional SMTP settings.
+  Continuous cycle (added 2026-11-24): `timeout-minutes: 350` (GitHub's hard cap
+  is 6 h) with `FEEDBACK_WORKER_MAX_SECONDS=19200` (5 h 20 min). If due jobs
+  remain, the last step runs `gh workflow run run-feedback.yml` with
+  `GITHUB_TOKEN` (`permissions: actions: write`; `workflow_dispatch` is one of
+  the events that token may trigger). The `feedback-worker` concurrency group
+  queues the new run behind the current one, so the chain repeats until the
+  queue is empty. The repo is public, so long runs do not consume paid Actions
+  minutes. Jobs are processed serially (about 30 per hour at 2 min each).
 
 ## Feedback outcomes
 
@@ -135,7 +149,8 @@ can change.
   Streamlit Community Cloud apps hibernate when idle. Configure Supabase Postgres
   and secrets in both Streamlit Cloud and GitHub Actions.
 - `.github/workflows/keep-streamlit-awake.yml` requests the deployed Streamlit
-  URL hourly. This is best-effort only; Community Cloud may still suspend or
+  URL every 10 minutes (cron `*/10 * * * *`, changed from hourly on
+  2026-12-05). This is best-effort only; Community Cloud may still suspend or
   restart the app according to its hosting policies.
 - The worker checks all schedules due at or before its run time, so late or
   missed schedules can be picked up by a later invocation.
